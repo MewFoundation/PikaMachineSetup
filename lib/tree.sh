@@ -44,6 +44,10 @@ tree_owner() { # invoking user (not root under sudo)
 # /src on a fresh machine); created dirs are chowned to the invoking user.
 tree_ensure_root() {
   local root="$1" anc="$1" missing=() d
+  if [ -e "$root" ] && [ ! -d "$root" ]; then
+    die "kernel tree root exists and is not a directory: $root"
+  fi
+  [ -L "$root" ] && warn "kernel tree root is a symlink: $root -> $(readlink "$root") (following it)"
   while [ ! -d "$anc" ]; do
     missing+=("$anc")
     anc="$(dirname "$anc")"
@@ -168,11 +172,17 @@ cmd_tree_init() {
   esac
   log "kernel tree: $root (dry-run=$PIKA_DRY_RUN)"
   tree_ensure_root "$root"
-  local d
+  local d parent
   for d in $TREE_DIRS; do
     if [ -d "$root/$d" ]; then
       log "exists: $root/$d"
     else
+      # record intermediate parents too (arch/, docs/, ...) for rollback
+      parent="$(dirname "$d")"
+      if [ "$parent" != "." ] && [ ! -d "$root/$parent" ]; then
+        run mkdir -p "$root/$parent"
+        tree_record dir "$root/$parent"
+      fi
       run mkdir -p "$root/$d"
       tree_record dir "$root/$d"
     fi

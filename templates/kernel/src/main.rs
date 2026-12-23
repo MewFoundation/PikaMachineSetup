@@ -1,19 +1,8 @@
-#![no_std]
-#![no_main]
+//! Disk-image builder front-end: `cargo run` prints the image paths that
+//! build.rs created. Boot them with `pika kernel run` (UEFI) or
+//! `pika kernel run-bios`.
 
-use core::panic::PanicInfo;
-
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
-    // TODO: serial output first — it is your printf before anything works.
-    loop {
-        core::hint::spin_loop();
-    }
-}
-
-#[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
-    loop {
-        core::hint::spin_loop();
-    }
+fn main() {
+    println!("UEFI image: {}", env!("UEFI_PATH"));
+    println!("BIOS image: {}", env!("BIOS_PATH"));
 }

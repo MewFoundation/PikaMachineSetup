@@ -7,11 +7,16 @@
 patch_dir() { printf '%s/.pika/patches' "$(git rev-parse --show-toplevel 2>/dev/null || die "not in a git repository")"; }
 
 require_clean_tree() {
-  [ -z "$(git status --porcelain -- . ':(exclude).pika')" ] || die "working tree is dirty — commit or stash first"
+  local top; top="$(git rev-parse --show-toplevel)"
+  [ -z "$(git -C "$top" status --porcelain -- ':(exclude).pika')" ] \
+    || die "working tree is dirty — commit or stash first"
 }
 
 patch_init() {
   local d; d="$(patch_dir)"
+  if [ "$PIKA_DRY_RUN" = "1" ]; then
+    printf '[dry-run] initialise patch queue at %s\n' "$d"; return 0
+  fi
   mkdir -p "$d"; touch "$d/series" "$d/applied"
   log "patch queue initialised at $d"
 }
@@ -29,11 +34,17 @@ patch_list() {
 
 patch_import() { # pika patch import FILE... — add patch files to the queue
   local d f base; d="$(patch_dir)"
-  [ -f "$d/series" ] || patch_init
   for f in "$@"; do
     [ -f "$f" ] || die "patch file not found: $f"
     base="$(basename "$f")"
     case "$base" in *[!A-Za-z0-9._-]*) die "patch name has unsafe characters: $base" ;; esac
+    if [ -f "$d/$base" ] && ! cmp -s "$f" "$d/$base"; then
+      die "refusing to overwrite queued patch $base (rename the file or remove it from the queue first)"
+    fi
+    if [ "$PIKA_DRY_RUN" = "1" ]; then
+      printf '[dry-run] import %s into %s\n' "$f" "$d"; continue
+    fi
+    [ -f "$d/series" ] || patch_init
     cp "$f" "$d/$base"
     grep -qxF "$base" "$d/series" || printf '%s\n' "$base" >> "$d/series"
     log "imported: $base"
@@ -82,6 +93,10 @@ patch_check() { # pika patch check FILE — does it apply? (no changes)
 
 patch_create() { # pika patch create RANGE [OUTDIR] — format-patch + cover letter
   local range="${1:?usage: pika patch create RANGE [OUTDIR]}" out="${2:-patches-out}"
+  if [ "$PIKA_DRY_RUN" = "1" ]; then
+    printf '[dry-run] git format-patch --cover-letter --signoff -o %s %s\n' "$out" "$range"
+    return 0
+  fi
   mkdir -p "$out"
   log "creating patch series for $range into $out (with cover letter + sign-off)"
   git format-patch --cover-letter --signoff -o "$out" "$range"
@@ -89,9 +104,20 @@ patch_create() { # pika patch create RANGE [OUTDIR] — format-patch + cover let
 }
 
 patch_send_prep() { # dry-run send-email; never sends without explicit flag
-  local dir="${1:?usage: pika patch send-prep DIR [--send]}"
+  local dir="" send=0 a
+  for a in "$@"; do
+    case "$a" in
+      --send) send=1 ;;
+      *) dir="$a" ;;
+    esac
+  done
+  [ -n "$dir" ] || die "usage: pika patch send-prep DIR [--send]"
   ls "$dir"/*.patch >/dev/null 2>&1 || die "no .patch files in $dir"
-  if [ "${2:-}" = "--send" ]; then
+  if [ "$PIKA_DRY_RUN" = "1" ]; then
+    # global --dry-run wins over --send, always
+    log "dry-run: NOT sending (git send-email --dry-run):"
+    git send-email --dry-run "$dir"/*.patch
+  elif [ "$send" = "1" ]; then
     confirm "Really send these patches with git send-email?" || die "aborted"
     git send-email "$dir"/*.patch
   else
@@ -118,22 +144,56 @@ cmd_patch() {
 # --- upstream monitoring -----------------------------------------------------
 # Watch file format: name|git|URL  or  name|rss|URL   (# comments allowed)
 # State: last seen HEAD/title per name in $PIKA_STATE/monitor/<name>.
+json_escape() { # stdin -> JSON string literal (with quotes)
+  if have jq; then jq -R .; return 0; fi
+  local v; v="$(cat)"
+  v="${v//\\/\\\\}"; v="${v//\"/\\\"}"
+  v="${v//$'\n'/\\n}"; v="${v//$'\r'/\\r}"; v="${v//$'\t'/\\t}"
+  printf '"%s"' "$v"
+}
+
 notify() {
   local msg="$1"
   log "NOTIFY: $msg"
+  if [ "$PIKA_DRY_RUN" = "1" ]; then
+    printf '[dry-run] notification not sent (desktop/webhook/ECS suppressed)\n'
+    return 0
+  fi
   have notify-send && notify-send "pika" "$msg" || true
   local hook; hook="$(cfg NOTIFY_WEBHOOK)"
   if [ -n "$hook" ]; then
-    run_sh "curl -fsS -X POST -H 'Content-Type: application/json' -d '{\"text\":$(printf '%s' "$msg" | jq -R . 2>/dev/null || printf '\"%s\"' "$msg")}' '$hook' >/dev/null"
+    # URL may embed a token: never log it, never put it in a shell string
+    log "+ POST webhook (url redacted)"
+    printf '{"text":%s}' "$(printf '%s' "$msg" | json_escape)" \
+      | curl -fsS --max-time 20 -X POST -H 'Content-Type: application/json' \
+          -d @- "$hook" >/dev/null \
+      || warn "webhook notification failed"
   fi
-  # ECS email (optional): POST /api/v1/send, key from env only, never stored.
+  # ECS email (optional): POST /api/v1/send, key from env only, never stored,
+  # never in argv or logs — passed via a 0600 curl config file.
   if [ -n "$(cfg ECS_URL)" ] && [ -n "${PIKA_ECS_API_KEY:-}" ]; then
-    run_sh "curl -fsS -X POST '$(cfg ECS_URL)/api/v1/send' -H 'Authorization: Bearer $PIKA_ECS_API_KEY' -H 'Idempotency-Key: pika-$(date +%s)' -H 'Content-Type: application/json' -d '{\"from\":\"$(cfg ECS_FROM)\",\"to\":\"$(cfg ECS_TO)\",\"subject\":\"pika monitor\",\"text\":$(printf '%s' "$msg" | jq -R . 2>/dev/null || printf '\"%s\"' "$msg")}' >/dev/null"
+    local payload cfgfile
+    payload="$(printf '{"from":%s,"to":%s,"subject":"pika monitor","text":%s}' \
+      "$(printf '%s' "$(cfg ECS_FROM)" | json_escape)" \
+      "$(printf '%s' "$(cfg ECS_TO)" | json_escape)" \
+      "$(printf '%s' "$msg" | json_escape)")"
+    cfgfile="$(mktemp)"; chmod 600 "$cfgfile"
+    printf 'header = "Authorization: Bearer %s"\n' "$PIKA_ECS_API_KEY" > "$cfgfile"
+    log "+ POST $(cfg ECS_URL)/api/v1/send (key redacted)"
+    printf '%s' "$payload" | curl -fsS --max-time 20 -X POST \
+        "$(cfg ECS_URL)/api/v1/send" -K "$cfgfile" \
+        -H "Idempotency-Key: pika-$(date +%s)-$$" \
+        -H 'Content-Type: application/json' -d @- >/dev/null \
+      || warn "ECS notification failed"
+    rm -f "$cfgfile"
   fi
 }
 
 monitor_one() { # name type url -> prints "name: status"
   local name="$1" type="$2" url="$3" seen_file current previous
+  case "$name" in
+    ''|.|..|*[!A-Za-z0-9._-]*) warn "skipping watch with unsafe name: $name"; return 0 ;;
+  esac
   seen_file="$PIKA_STATE/monitor/$name"
   case "$type" in
     git)
@@ -165,12 +225,15 @@ cmd_monitor() {
   watch="$(cfg WATCH_FILE)"
   case "$sub" in
     init)
+      if [ "$PIKA_DRY_RUN" = "1" ]; then
+        printf '[dry-run] create watch file %s (if missing)\n' "$watch"; return 0
+      fi
       state_init
       if [ -f "$watch" ]; then log "watch file exists: $watch"
       else cp "$PIKA_ROOT/config/watch.list.example" "$watch"; log "created $watch — edit it, then: pika monitor check"; fi
       ;;
     check)
-      state_init
+      [ "$PIKA_DRY_RUN" = "1" ] || state_init
       [ -f "$watch" ] || die "no watch file at $watch — run: pika monitor init"
       while IFS='|' read -r name type url; do
         case "$name" in ''|'#'*) continue ;; esac

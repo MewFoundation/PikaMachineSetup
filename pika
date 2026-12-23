@@ -36,7 +36,7 @@ Setup:
   status               profile, managed files, backups, rolling status
   apply                full setup: packages, rust, dotfiles, tuning, pinning
   update               snapshot + apt update + list upgradable (upgrade is explicit)
-  rollback [--list]    restore latest backup of each managed system file
+  rollback [--list]    undo pika: remove created files, restore originals
   profile [NAME]       show or set profile (minimal|kernel-dev|full)
 
 Pieces:
@@ -52,7 +52,7 @@ Patch workflow:
 
 Kernel workspace:
   new-kernel [DIR] [NAME]      scaffold Rust no_std kernel (default: <tree>/kernel)
-  kernel build|run|run-uefi|debug|test
+  kernel build|run|run-uefi|run-bios|debug|test
 
 Global flags (anywhere): --dry-run (print, change nothing), --yes (skip prompts)
 Config: \$PIKA_CONFIG (default ~/.config/pika/pika.conf)
@@ -72,8 +72,9 @@ export PIKA_DRY_RUN PIKA_YES
 set -- "${ARGS[@]:-}"
 [ $# -ge 1 ] && [ -n "${1:-}" ] || { usage; exit 0; }
 
-config_load
 cmd="$1"; shift || true
+# help/version work even with a broken config
+case "$cmd" in help|-h|--help|version|--version) ;; *) config_load ;; esac
 case "$cmd" in
   init) cmd_init ;;
   tree) cmd_tree "$@" ;;
@@ -84,6 +85,9 @@ case "$cmd" in
   rollback) cmd_rollback "$@" ;;
   profile)
     if [ $# -eq 0 ]; then log "profile: $(cfg PROFILE) (minimal|kernel-dev|full)"
+    elif [ "$PIKA_DRY_RUN" = "1" ]; then
+      profile_sets "$1" >/dev/null
+      printf '[dry-run] set PROFILE=%s in %s\n' "$1" "$PIKA_CONFIG"
     else
       profile_sets "$1" >/dev/null
       mkdir -p "$(dirname "$PIKA_CONFIG")"

@@ -1,0 +1,9 @@
+[package]
+name = "__KERNEL_NAME__"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Kernel-side bootloader API only. The `bootloader` crate itself is a
+# host-side build-dependency of the workspace root (disk image creation).
+bootloader_api = "0.11"

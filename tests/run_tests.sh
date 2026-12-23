@@ -86,12 +86,20 @@ check "rollback --list" "$PIKA" rollback --list
 
 # kernel scaffold
 check "new-kernel" "$PIKA" new-kernel "$SANDBOX/mykernel" mykernel
-grep -q 'name = "mykernel"' "$SANDBOX/mykernel/Cargo.toml" && ok "kernel name substituted" || bad "kernel name substituted"
-check "kernel template has no_std main" grep -q 'no_std' "$SANDBOX/mykernel/src/main.rs"
+grep -q 'name = "mykernel"' "$SANDBOX/mykernel/kernel/Cargo.toml" && ok "kernel name substituted" || bad "kernel name substituted"
+check "kernel template has no_std main" grep -q 'no_std' "$SANDBOX/mykernel/kernel/src/main.rs"
+check "kernel uses bootloader_api entry_point" grep -q 'entry_point!' "$SANDBOX/mykernel/kernel/src/main.rs"
+check "kernel dep is bootloader_api" grep -q 'bootloader_api' "$SANDBOX/mykernel/kernel/Cargo.toml"
+check "builder makes disk images" grep -q 'DiskImageBuilder' "$SANDBOX/mykernel/build.rs"
+if grep -q 'qemu-system-x86_64 -kernel' "$ROOT/lib/kernel.sh" "$SANDBOX/mykernel/Makefile"; then bad "no qemu -kernel boot"; else ok "no qemu -kernel boot"; fi
+kout="$(cd "$SANDBOX/mykernel" && "$PIKA" kernel run --dry-run 2>&1)"
+case "$kout" in *OVMF_CODE_4M*pflash*uefi.img*) ok "kernel run boots UEFI pflash image" ;; *) bad "kernel run boots UEFI pflash image" ;; esac
+kout="$(cd "$SANDBOX/mykernel" && "$PIKA" kernel debug --dry-run 2>&1)"
+case "$kout" in *target/x86_64-unknown-none/debug/mykernel*) ok "debug ELF name from Cargo.toml" ;; *) bad "debug ELF name from Cargo.toml" ;; esac
 if "$PIKA" new-kernel "$SANDBOX/mykernel" >/dev/null 2>&1; then bad "new-kernel refuses overwrite"; else ok "new-kernel refuses overwrite"; fi
 # new-kernel defaults into the tree
 check "new-kernel defaults into tree" "$PIKA" new-kernel
-grep -q 'name = "oblique"' "$TREE/kernel/Cargo.toml" && ok "tree kernel named oblique" || bad "tree kernel named oblique"
+grep -q 'name = "oblique"' "$TREE/kernel/kernel/Cargo.toml" && ok "tree kernel named oblique" || bad "tree kernel named oblique"
 grep -qi 'bootloader' "$TREE/kernel/README.md" && ok "placeholder README replaced by scaffold" || bad "placeholder README replaced by scaffold"
 if "$PIKA" new-kernel >/dev/null 2>&1; then bad "new-kernel into tree refuses second run"; else ok "new-kernel into tree refuses second run"; fi
 
@@ -129,13 +137,106 @@ check "monitor baseline recorded" test -f "$PIKA_STATE/monitor/testup"
 out="$("$PIKA" monitor check 2>&1)"
 case "$out" in *unchanged*) ok "monitor unchanged detected" ;; *) bad "monitor unchanged detected" ;; esac
 
+
+# --- audit regression tests (2026-12-23) -------------------------------------
+# 1. rustup on PATH from ~/.cargo/bin even when the shell PATH lacks it
+mkdir -p "$SANDBOX/fakehome/.cargo/bin"
+printf '#!/bin/sh\necho rustup-stub "$@"\n' > "$SANDBOX/fakehome/.cargo/bin/rustup"
+chmod +x "$SANDBOX/fakehome/.cargo/bin/rustup"
+out="$(HOME="$SANDBOX/fakehome" PATH="/usr/bin:/bin" "$PIKA" rust status 2>&1)"
+case "$out" in *rustup-stub*) ok "rustup found via ~/.cargo/bin PATH" ;; *) bad "rustup found via ~/.cargo/bin PATH" ;; esac
+
+# 2. default profile installs the pager the gitconfig names; Debian binary names
+case "$pkgs" in *git-delta*) ok "kernel-dev includes git-delta" ;; *) bad "kernel-dev includes git-delta" ;; esac
+case "$min_pkgs" in *git-delta*) ok "minimal includes git-delta" ;; *) bad "minimal includes git-delta" ;; esac
+case "$pkgs" in *systemd-zram-generator*) ok "zram generator installed" ;; *) bad "zram generator installed" ;; esac
+check "zshrc uses batcat/fdfind names" grep -q 'batcat' "$HOME/.zshrc"
+check "zshrc aliases fd to fdfind" grep -q "alias fd='fdfind'" "$HOME/.zshrc"
+
+# 7. empty git identity omits [user] instead of clobbering
+out="$(PIKA_CONFIG="$SANDBOX/no-such.conf" "$PIKA" dotfiles diff 2>/dev/null)"
+case "$out" in *'+[user]'*) bad "empty identity omits [user]" ;; *) ok "empty identity omits [user]" ;; esac
+
+# config inline comments parse
+printf 'PROFILE=minimal # note\n' > "$SANDBOX/inline.conf"
+out="$(PIKA_CONFIG="$SANDBOX/inline.conf" "$PIKA" packages list 2>&1)"
+case "$out" in *qemu*) bad "inline comment config parses" ;; *git-delta*) ok "inline comment config parses" ;; *) bad "inline comment config parses" ;; esac
+
+# 3. rollback undoes a first apply: created removed, original restored,
+#    modified created file kept
+H2="$SANDBOX/home2"; S2="$SANDBOX/state2"; C2="$SANDBOX/config2/pika.conf"
+mkdir -p "$H2" "$(dirname "$C2")"
+printf 'PROFILE=kernel-dev\nGIT_NAME=First\nGIT_EMAIL=first@example.com\nKERNEL_TREE_ROOT=%s\n' "$SANDBOX/tree2" > "$C2"
+printf 'original zshrc\n' > "$H2/.zshrc"
+env HOME="$H2" PIKA_STATE="$S2" PIKA_CONFIG="$C2" "$PIKA" dotfiles apply --yes >/dev/null
+sed -i 's/GIT_NAME=First/GIT_NAME=Second/' "$C2"
+env HOME="$H2" PIKA_STATE="$S2" PIKA_CONFIG="$C2" "$PIKA" dotfiles apply --yes >/dev/null
+printf 'user tweak\n' >> "$H2/.tmux.conf"
+# simulate a created system file (sysctl/apt-pinning/zram class)
+printf 'pika sysctl\n' > "$SANDBOX/fake-sysctl.conf"
+printf 'x\t%s\t-\tcreated\t%s\n' "$SANDBOX/fake-sysctl.conf" \
+  "$(sha256sum "$SANDBOX/fake-sysctl.conf" | cut -d' ' -f1)" >> "$S2/backups/manifest.tsv"
+env HOME="$H2" PIKA_STATE="$S2" PIKA_CONFIG="$C2" "$PIKA" rollback --yes >/dev/null
+check "rollback removed created gitconfig" test ! -e "$H2/.gitconfig"
+check "rollback removed created system file" test ! -e "$SANDBOX/fake-sysctl.conf"
+grep -qx 'original zshrc' "$H2/.zshrc" && ok "rollback restored pre-pika original" || bad "rollback restored pre-pika original"
+check "rollback kept modified created file" test -f "$H2/.tmux.conf"
+
+# 4. dry-run writes/sends nothing outside apply
+REPO2="$SANDBOX/repo2"; mkdir -p "$REPO2"
+git -C "$REPO2" init -q
+git -C "$REPO2" config user.email t@example.com; git -C "$REPO2" config user.name T
+printf 'a\n' > "$REPO2/f.txt"; git -C "$REPO2" add -A; git -C "$REPO2" commit -qm base
+( cd "$REPO2" && "$PIKA" patch init --dry-run >/dev/null )
+check "patch init --dry-run writes nothing" test ! -e "$REPO2/.pika"
+( cd "$REPO2" && "$PIKA" patch import --dry-run "$SANDBOX/0001-add-line2.patch" >/dev/null )
+check "patch import --dry-run writes nothing" test ! -e "$REPO2/.pika"
+( cd "$REPO2" && "$PIKA" patch create --dry-run HEAD "$SANDBOX/dry-out" >/dev/null )
+check "patch create --dry-run writes nothing" test ! -e "$SANDBOX/dry-out"
+out="$(cd "$REPO2" && "$PIKA" patch send-prep --send --dry-run "$SANDBOX/out" </dev/null 2>&1)"
+case "$out" in *"NOT sending"*) ok "send-prep --send --dry-run never sends" ;; *) bad "send-prep --send --dry-run never sends" ;; esac
+PIKA_CONFIG="$SANDBOX/newdir/pika.conf" "$PIKA" profile minimal --dry-run >/dev/null
+check "profile --dry-run writes nothing" test ! -e "$SANDBOX/newdir"
+# monitor dry-run: no state write, notification suppressed
+printf 'dryup|git|%s\n' "$UP" > "$PIKA_STATE/watch.list"
+"$PIKA" monitor check --dry-run >/dev/null 2>&1
+check "monitor check --dry-run writes no state" test ! -e "$PIKA_STATE/monitor/dryup"
+
+# 5. ECS key / webhook token never appear in output
+printf 'PROFILE=kernel-dev\nECS_URL=http://127.0.0.1:9\nECS_FROM=a@example.com\nECS_TO=b@example.com\nNOTIFY_WEBHOOK=http://127.0.0.1:9/hook/SECRETTOKEN\nWATCH_FILE=%s\n' \
+  "$PIKA_STATE/watch.list" > "$SANDBOX/ecs.conf"
+printf 'testup|git|%s\n' "$UP" > "$PIKA_STATE/watch.list"
+printf 'stale-baseline' > "$PIKA_STATE/monitor/testup"
+out="$(PIKA_CONFIG="$SANDBOX/ecs.conf" PIKA_ECS_API_KEY=SECRETKEY "$PIKA" monitor check 2>&1)"
+case "$out" in *SECRETKEY*) bad "ECS key not logged" ;; *) ok "ECS key not logged" ;; esac
+case "$out" in *SECRETTOKEN*) bad "webhook token not logged" ;; *) ok "webhook token not logged" ;; esac
+
+# monitor watch-name traversal is refused
+printf '../evil|git|%s\n' "$UP" > "$PIKA_STATE/watch.list"
+"$PIKA" monitor check >/dev/null 2>&1
+check "monitor name traversal refused" test ! -e "$PIKA_STATE/evil"
+printf 'testup|git|%s\n' "$UP" > "$PIKA_STATE/watch.list"
+
+# patch import refuses to overwrite a queued patch
+printf 'different content\n' > "$SANDBOX/0001-add-line2.patch"
+if ( cd "$REPO" && "$PIKA" patch import "$SANDBOX/0001-add-line2.patch" ) >/dev/null 2>&1; then
+  bad "patch import overwrite refused"
+else ok "patch import overwrite refused"; fi
+
+# declining optional steps skips instead of aborting
+printf 'n\nn\n' | "$PIKA" tuning apply >/dev/null 2>&1 \
+  && ok "declining tuning skips, exit 0" || bad "declining tuning skips, exit 0"
+printf 'n\n' | "$PIKA" rolling pin >/dev/null 2>&1 \
+  && ok "declining pinning skips, exit 0" || bad "declining pinning skips, exit 0"
+
+
 # rollback removes only unchanged tree files pika created
 printf 'user edit\n' >> "$TREE/docs/adr/README.md"
 check "rollback" "$PIKA" rollback --yes
 check "rollback removed unchanged created file" test ! -e "$TREE/boot/README.md"
 check "rollback kept modified created file" test -f "$TREE/docs/adr/README.md"
 check "rollback kept user file" test -f "$TREE/docs/design/notes.md"
-check "rollback kept scaffolded kernel" test -f "$TREE/kernel/Cargo.toml"
+check "rollback kept scaffolded kernel" test -f "$TREE/kernel/kernel/Cargo.toml"
 check "rollback removed empty created dir" test ! -e "$TREE/build"
 check "rollback kept non-empty tree root" test -d "$TREE"
 

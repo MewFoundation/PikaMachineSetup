@@ -19,6 +19,9 @@ cmd_doctor() {
   elif is_debian_family; then warn "not PikaOS, but Debian-family — apt paths should still work"
   else warn "not Debian-family — apt commands will not work here"; fi
   log "profile: $(cfg PROFILE)   config: $PIKA_CONFIG   state: $PIKA_STATE"
+  if [ -z "$(cfg GIT_NAME)" ] || [ -z "$(cfg GIT_EMAIL)" ]; then
+    warn "GIT_NAME/GIT_EMAIL unset — set them in $PIKA_CONFIG before committing"
+  fi
   log "tools:"
   check_tool git git --version
   check_tool gh gh --version
@@ -81,6 +84,9 @@ cmd_init() {
 # recommendation; --yes skips prompts but never skips backups.
 cmd_apply() {
   log "applying profile '$(cfg PROFILE)' (dry-run=$PIKA_DRY_RUN)"
+  if [ -z "$(cfg GIT_NAME)" ] || [ -z "$(cfg GIT_EMAIL)" ]; then
+    warn "GIT_NAME/GIT_EMAIL unset — gitconfig [user] will be omitted, existing identity kept"
+  fi
   is_debian_family || warn "not Debian-family: apt steps will fail on this machine"
   cmd_tree_init
   cmd_packages install
@@ -92,7 +98,7 @@ cmd_apply() {
   log "apply complete. Verify with: pika doctor"
 }
 
-cmd_rollback() { # restore latest backup per file + remove created tree files
+cmd_rollback() { # undo first apply: remove created files, restore originals
   local manifest="$PIKA_STATE/backups/manifest.tsv"
   local tree_manifest_file; tree_manifest_file="$(tree_manifest)"
   if [ ! -f "$manifest" ] && [ ! -f "$tree_manifest_file" ]; then
@@ -103,21 +109,69 @@ cmd_rollback() { # restore latest backup per file + remove created tree files
     [ -f "$tree_manifest_file" ] && { log "kernel tree manifest:"; cat "$tree_manifest_file"; }
     return 0
   fi
-  [ -f "$manifest" ] && { log "backups (oldest first):"; cat "$manifest"; }
-  confirm "Restore backups and remove kernel-tree files pika created (unchanged ones only)?" || die "aborted"
+  [ -f "$manifest" ] && { log "managed-file records (oldest first):"; cat "$manifest"; }
+  confirm "Undo pika changes: remove files pika created (unchanged ones) and restore pre-pika originals?" || die "aborted"
   tree_rollback
   [ -f "$manifest" ] || return 0
-  # last line per original path wins
-  awk -F'\t' '{last[$2]=$3} END {for (k in last) print k "\t" last[k]}' "$manifest" \
-    | while IFS="$(printf '\t')" read -r orig bak; do
-        if [ -f "$bak" ]; then
+  # EARLIEST record per path decides created-vs-replaced and the original
+  # backup; but a created file pika later updated itself is still pika's,
+  # so collect every installed sha per path for the unchanged check.
+  local -A first_kind=() first_bak=() installed_shas=()
+  local ts orig bak kind sha
+  while IFS="$(printf '\t')" read -r ts orig bak kind sha; do
+    [ -n "$orig" ] || continue
+    [ -n "$kind" ] || kind="replaced"   # old 3-field manifest lines
+    if [ -z "${first_kind[$orig]:-}" ]; then
+      first_kind["$orig"]="$kind"; first_bak["$orig"]="$bak"
+    fi
+    [ -n "$sha" ] && installed_shas["$orig"]="${installed_shas[$orig]:-} $sha"
+  done < "$manifest"
+  local cur
+  for orig in "${!first_kind[@]}"; do
+    kind="${first_kind[$orig]}"; bak="${first_bak[$orig]}"
+    case "$kind" in
+      created)
+        if [ ! -e "$orig" ] && [ ! -L "$orig" ]; then
+          log "already gone: $orig"
+        else
+          cur="$(file_sha "$orig")"
+          if [ -n "${installed_shas[$orig]:-}" ] \
+             && case " ${installed_shas[$orig]} " in *" $cur "*) false ;; *) true ;; esac; then
+            warn "modified since pika created it, kept: $orig"
+          else
+            case "$orig" in
+              /etc/*) run sudo rm -f "$orig" ;;
+              *) run rm -f "$orig" ;;
+            esac
+            log "removed created file: $orig"
+          fi
+        fi
+        ;;
+      replaced)
+        if [ -f "$bak" ] || [ -L "$bak" ]; then
           case "$orig" in
-            /etc/*) run sudo cp -a "$bak" "$orig" ;;
-            *) run cp -a "$bak" "$orig" ;;
+            /etc/*)
+              # restore root-owned, never user-owned, under /etc
+              run sudo install -d -m 0755 "$(dirname "$orig")"
+              run sudo install -m "$(stat -c '%a' "$bak" 2>/dev/null || echo 644)" \
+                -o root -g root "$bak" "$orig"
+              ;;
+            *)
+              if [ "$PIKA_DRY_RUN" = "1" ]; then
+                printf '[dry-run] restore %s -> %s\n' "$bak" "$orig"
+              else
+                mkdir -p "$(dirname "$orig")"
+                rm -f "$orig"
+                cp -a "$bak" "$orig"
+              fi
+              ;;
           esac
-          log "restored: $orig"
+          log "restored original: $orig"
         else
           warn "backup missing, skipped: $bak"
         fi
-      done
+        ;;
+      *) warn "unknown manifest kind '$kind' for $orig, skipped" ;;
+    esac
+  done
 }

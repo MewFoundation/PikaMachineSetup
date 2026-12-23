@@ -26,7 +26,7 @@ pika doctor             # verify
 - **Rust kernel toolchain** via rustup: nightly + `rust-src`, `rustfmt`,
   `clippy`, `miri`, `llvm-tools-preview`; targets `x86_64-unknown-none`,
   `aarch64-unknown-none`, `riscv64gc-unknown-none-elf`, `thumbv7em-none-eabihf`;
-  cargo tools bootimage / cargo-xbuild / cargo-binutils / just.
+  cargo tools cargo-binutils / just.
 - **Dotfiles** with templating + timestamped backups: git, zsh, fish, tmux,
   cargo config (mold linker), rustfmt.
 - **Tuning**: sysctl (inotify watches, ptrace_scope for gdb, perf paranoia),
@@ -47,16 +47,21 @@ pika doctor             # verify
   created (unchanged ones). `pika tree status` checks it.
 - **Kernel workspace**: `pika new-kernel` scaffolds a Rust `no_std`
   kernel into `<tree>/kernel` by default (or `pika new-kernel DIR [NAME]`
-  elsewhere; bootloader crate, QEMU run/debug, clippy/fmt, milestones);
+  elsewhere; bootloader_api entry point + builder crate making UEFI/BIOS
+  disk images, QEMU run/run-bios/debug, clippy/fmt, milestones);
   `pika kernel build|run|run-uefi|debug|test` wraps cargo + QEMU.
 
 ## Safety model
 
-Dry-run prints every command and changes nothing. System files are backed up
-to `~/.local/state/pika/backups` before editing; `pika rollback` restores the
-latest backup of each. Package installs show the exact list first. Upgrades
-snapshot first and require explicit confirmation. Secrets are never stored —
-notification keys come from the environment only.
+Dry-run prints every command and changes nothing — including patch,
+monitor and profile commands; `patch send-prep --send --dry-run` never sends.
+System files are backed up to `~/.local/state/pika/backups` before editing,
+and files pika creates are recorded too; `pika rollback` removes created
+files (unchanged ones) and restores the pre-pika original of replaced ones,
+so a first `apply` can be fully undone. Package installs show the exact list
+first. Upgrades snapshot first and require explicit confirmation to proceed
+without one. Secrets are never stored or logged — notification keys come
+from the environment only and are passed to curl via a 0600 config file.
 
 ## Docs
 

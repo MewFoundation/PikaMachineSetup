@@ -38,9 +38,13 @@ ownership and missing dirs. `--dry-run` prints everything, changes nothing.
 (name `oblique`), creating the tree first if needed; merging into the
 tree-init placeholder directory is supported and never overwrites files.
 `pika new-kernel DIR [NAME]` scaffolds elsewhere. The scaffold has a
-nightly toolchain file with bare-metal targets, build-std cargo config,
-bootloader crate dependency, Makefile (build/run/debug/clippy/fmt) and a
-milestone README (serial → IDT → paging → heap → scheduler).
-`pika kernel run` boots QEMU with serial on stdio; `debug` pauses with a
-GDB stub on :1234. Bootloader alternatives (Limine, GRUB/multiboot2, raw
-UEFI) are compared in the scaffold README.
+nightly toolchain file with bare-metal targets, a `kernel/` crate using
+`bootloader_api`'s `entry_point!`, and a workspace-root builder whose
+`build.rs` (host-side `bootloader` crate, artifact dependency) produces
+bootable `target/debug/uefi.img` + `bios.img` disk images. There is no
+bootimage step and no QEMU `-kernel` (it rejects 64-bit bare-metal ELF).
+`pika kernel run` boots the UEFI image via the OVMF pflash pair
+(`OVMF_CODE_4M.fd`/`OVMF_VARS_4M.fd`, VARS copied writable), `run-bios`
+boots the BIOS image, `debug` pauses with a GDB stub on :1234. Bootloader
+alternatives (Limine, GRUB/multiboot2, raw UEFI) are compared in the
+scaffold README.

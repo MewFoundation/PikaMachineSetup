@@ -1,10 +1,22 @@
+# Workspace root = disk-image builder. The kernel crate lives in kernel/;
+# this package's build.rs uses the `bootloader` crate (host-side) to turn
+# the kernel binary into bootable UEFI/BIOS disk images. The kernel itself
+# depends only on `bootloader_api`.
+[workspace]
+members = ["kernel"]
+resolver = "2"
+
 [package]
-name = "__KERNEL_NAME__"
+name = "__KERNEL_NAME__-builder"
 version = "0.1.0"
 edition = "2021"
+build = "build.rs"
 
-[dependencies]
+[build-dependencies]
 bootloader = "0.11"
+# Artifact dependency (nightly -Z bindeps, enabled in .cargo/config.toml):
+# builds the kernel for bare metal and hands its path to build.rs.
+kernel = { package = "__KERNEL_NAME__", path = "kernel", artifact = "bin", target = "x86_64-unknown-none" }
 
 [profile.dev]
 panic = "abort"

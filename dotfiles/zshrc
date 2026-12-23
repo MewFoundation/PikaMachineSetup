@@ -1,8 +1,11 @@
 # Managed by pika (PikaMachineSetup) — edits will be backed up, not merged.
 export EDITOR="{{EDITOR}}"
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-alias ll='eza -la --git'
-alias cat='bat --paging=never'
+if command -v eza >/dev/null; then alias ll='eza -la --git'; else alias ll='ls -la'; fi
+# Debian ships bat as batcat and fd-find as fdfind (name clashes)
+if command -v batcat >/dev/null; then alias cat='batcat --paging=never'
+elif command -v bat >/dev/null; then alias cat='bat --paging=never'; fi
+if ! command -v fd >/dev/null && command -v fdfind >/dev/null; then alias fd='fdfind'; fi
 alias k='cd {{KERNEL_DIR}}'
 alias qemu-kernel='qemu-system-x86_64 -serial stdio -display none -m 512M'
 command -v starship >/dev/null && eval "$(starship init zsh)"

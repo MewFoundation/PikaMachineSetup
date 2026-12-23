@@ -11,9 +11,13 @@ cmd_tuning() {
     apply)
       tmp="$(mktemp)"; cp "$PIKA_ROOT/config/sysctl-kernel-dev.conf" "$tmp"
       log "sysctl: inotify watches, ptrace_scope=0 (gdb), perf paranoia, swappiness"
-      confirm "Install /etc/sysctl.d/99-pika-kernel-dev.conf and apply?" || die "aborted"
-      install_system_file "$tmp" /etc/sysctl.d/99-pika-kernel-dev.conf
-      run sudo sysctl --system
+      if confirm "Install /etc/sysctl.d/99-pika-kernel-dev.conf and apply?"; then
+        install_system_file "$tmp" /etc/sysctl.d/99-pika-kernel-dev.conf
+        # apply only pika's file, not every sysctl file on the machine
+        run sudo sysctl -p /etc/sysctl.d/99-pika-kernel-dev.conf
+      else
+        warn "sysctl step skipped"
+      fi
       rm -f "$tmp"
 
       if [ "$(cfg ZRAM_ENABLE)" = "1" ]; then
@@ -41,7 +45,9 @@ cmd_rolling() {
     status)
       log "os: $(os_pretty) ($(os_id))"
       is_pikaos && log "PikaOS detected (Debian unstable based, rolling)"
-      log "apt sources:"; grep -rh '^deb' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null | head -10 || true
+      log "apt sources:"
+      grep -rh '^deb' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null | head -10 || true
+      grep -rh -e '^URIs:' -e '^Suites:' /etc/apt/sources.list.d/*.sources 2>/dev/null | head -10 || true
       log "held packages:"; apt-mark showhold 2>/dev/null || true
       if have timeshift; then log "timeshift: present"; else warn "timeshift not found"; fi
       if have btrfs && findmnt -no FSTYPE / 2>/dev/null | grep -q btrfs; then
@@ -51,8 +57,11 @@ cmd_rolling() {
     pin)
       tmp="$(mktemp)"; cp "$PIKA_ROOT/config/apt-preferences-pika" "$tmp"
       log "pinning: keep PikaOS/Debian unstable primary; experimental only on explicit -t experimental"
-      confirm "Install /etc/apt/preferences.d/pika?" || die "aborted"
-      install_system_file "$tmp" /etc/apt/preferences.d/pika
+      if confirm "Install /etc/apt/preferences.d/pika?"; then
+        install_system_file "$tmp" /etc/apt/preferences.d/pika
+      else
+        warn "apt pinning skipped"
+      fi
       rm -f "$tmp"
       ;;
     snapshot)
@@ -60,7 +69,9 @@ cmd_rolling() {
       ;;
     upgrade)
       # Never a silent full upgrade: snapshot first, show, confirm, then upgrade.
-      snapshot_now
+      if ! snapshot_now; then
+        confirm "No snapshot taken. Upgrade anyway?" || die "aborted — snapshot first (install timeshift or snapper)"
+      fi
       run sudo apt-get update
       log "upgradable packages:"
       apt list --upgradable 2>/dev/null | head -50 || true
@@ -72,7 +83,8 @@ cmd_rolling() {
   esac
 }
 
-snapshot_now() {
+snapshot_now() { # returns 1 when no snapshot was taken
+  [ "$PIKA_DRY_RUN" = "1" ] && { printf '[dry-run] snapshot before upgrade\n'; return 0; }
   local tool; tool="$(cfg SNAPSHOT_TOOL)"
   if [ "$tool" = "auto" ]; then
     if have timeshift; then tool="timeshift"
@@ -81,15 +93,16 @@ snapshot_now() {
   fi
   case "$tool" in
     timeshift)
-      confirm "Create a timeshift snapshot now?" || { warn "snapshot skipped"; return 0; }
+      confirm "Create a timeshift snapshot now?" || { warn "snapshot skipped"; return 1; }
       run sudo timeshift --create --comments "pika pre-upgrade $(date +%F-%H%M)" --tags O
       ;;
     snapper)
-      confirm "Create a snapper snapshot now?" || { warn "snapshot skipped"; return 0; }
+      confirm "Create a snapper snapshot now?" || { warn "snapshot skipped"; return 1; }
       run sudo snapper create --description "pika pre-upgrade $(date +%F-%H%M)"
       ;;
     none)
       warn "no snapshot tool found (timeshift/snapper) — install one before big upgrades on unstable"
+      return 1
       ;;
     *) die "unknown SNAPSHOT_TOOL '$tool' (auto|timeshift|snapper|none)" ;;
   esac

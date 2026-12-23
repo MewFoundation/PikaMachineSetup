@@ -5,6 +5,7 @@
 
 pkg_set_base() { cat <<'EOF'
 git
+git-delta
 gh
 curl
 wget
@@ -24,6 +25,8 @@ tree
 unzip
 zip
 rsync
+systemd-zram-generator
+libnotify-bin
 EOF
 }
 
@@ -113,7 +116,6 @@ ltrace
 valgrind
 hyperfine
 tokei
-git-delta
 lazygit
 EOF
 }
@@ -136,17 +138,24 @@ profile_packages() {
   done | sort -u
 }
 
+pkg_installed() { # NAME — true only if fully installed (ii), not rc
+  have dpkg-query || return 1
+  local st
+  st="$(dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null)" || return 1
+  case "$st" in ii*) return 0 ;; *) return 1 ;; esac
+}
+
 packages_installed() { # stdin list -> only installed
   local p
   while IFS= read -r p; do
-    dpkg -s "$p" >/dev/null 2>&1 && printf '%s\n' "$p"
+    pkg_installed "$p" && printf '%s\n' "$p"
   done
 }
 
 packages_missing() { # stdin list -> only missing (all, if no dpkg)
   local p
   while IFS= read -r p; do
-    if have dpkg && dpkg -s "$p" >/dev/null 2>&1; then :; else printf '%s\n' "$p"; fi
+    if have dpkg-query && pkg_installed "$p"; then :; else printf '%s\n' "$p"; fi
   done
 }
 
@@ -168,16 +177,19 @@ cmd_packages() {
       count="$(printf '%s\n' "$missing" | wc -l)"
       log "$count package(s) to install for profile $profile:"
       printf '%s\n' "$missing" | sed 's/^/  /'
-      confirm "Install these packages with apt?" || die "aborted"
+      if ! confirm "Install these packages with apt?"; then
+        warn "package install skipped — later steps may miss tools"
+        return 0
+      fi
       run sudo apt-get update
       # shellcheck disable=SC2086
-      run sudo apt-get install -y --no-install-recommends $missing
+      run sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $missing
       ;;
     hold)
       local holds; holds="$(cfg HOLD_PACKAGES)"
       if [ -z "$holds" ]; then log "no HOLD_PACKAGES configured"; return 0; fi
       log "holding: $holds"
-      confirm "apt-mark hold these packages?" || die "aborted"
+      confirm "apt-mark hold these packages?" || { warn "holds skipped"; return 0; }
       # shellcheck disable=SC2086
       run sudo apt-mark hold $holds
       ;;
@@ -201,10 +213,17 @@ cmd_rust() {
       fi
       ;;
     install)
+      export PATH="$HOME/.cargo/bin:$PATH"
       if ! have rustup; then
         log "installing rustup (official script, no shell profile edits: --no-modify-path)"
-        confirm "Download and run rustup installer from sh.rustup.rs?" || die "aborted"
+        if ! confirm "Download and run rustup installer from sh.rustup.rs?"; then
+          warn "rust install skipped"
+          return 0
+        fi
         run_sh "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain nightly"
+        # fresh install lands in ~/.cargo/bin; make it usable in THIS process
+        export PATH="$HOME/.cargo/bin:$PATH"
+        hash -r 2>/dev/null || true
       fi
       run rustup toolchain install nightly
       run rustup default nightly
@@ -212,9 +231,14 @@ cmd_rust() {
       run rustup component add $RUST_COMPONENTS
       # shellcheck disable=SC2086
       run rustup target add $RUST_TARGETS
-      # kernel-dev cargo tools (source builds; only with confirm)
-      if confirm "Install cargo tools (bootimage, cargo-xbuild, cargo-binutils, just)?"; then
-        run cargo install bootimage cargo-xbuild cargo-binutils just
+      # kernel-dev cargo tools (source builds; only with confirm).
+      # bootimage/cargo-xbuild are obsolete with bootloader 0.11 — the
+      # scaffold's builder crate makes the disk images instead.
+      if confirm "Install cargo tools (cargo-binutils, just)?"; then
+        local tool
+        for tool in cargo-binutils just; do
+          run cargo install "$tool" || warn "cargo install $tool failed — continuing (retry later: cargo install $tool)"
+        done
       fi
       ;;
     update) run rustup update ;;

@@ -1,5 +1,3 @@
-[build]
-target = "x86_64-unknown-none"
+# Artifact dependencies (kernel binary -> builder build.rs) are nightly.
 [unstable]
-build-std = ["core", "compiler_builtins", "alloc"]
-build-std-features = ["compiler-builtins-mem"]
+bindeps = true

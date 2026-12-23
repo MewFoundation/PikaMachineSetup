@@ -51,7 +51,46 @@ cmd_new_kernel() { # pika new-kernel [DIR] [NAME] — default DIR is <tree>/kern
   fi
   log "done. Next:"
   log "  cd $dir && pika kernel build && pika kernel run"
-  log "  (bootloader: 'bootloader' crate by default; Limine/GRUB notes in README.md)"
+  log "  (bootloader_api entry point + builder disk images; Limine/GRUB notes in README.md)"
+}
+
+# kernel_bin_name — from kernel/Cargo.toml (the scaffold dir name is NOT
+# the binary name: <tree>/kernel holds package "oblique").
+kernel_bin_name() {
+  local name=""
+  if [ -f kernel/Cargo.toml ]; then
+    name="$(sed -n 's/^name *= *"\([A-Za-z0-9_-]*\)".*/\1/p' kernel/Cargo.toml | head -1)"
+  fi
+  [ -n "$name" ] || name="$(basename "$PWD")"
+  printf '%s' "$name"
+}
+
+ovmf_file() { # CODE|VARS -> first existing candidate, else the _4M default
+  local kind="$1" c
+  for c in "/usr/share/OVMF/OVMF_${kind}_4M.fd" "/usr/share/OVMF/OVMF_${kind}.fd" \
+           "/usr/share/qemu-kvm/OVMF_${kind}.fd" "/usr/share/edk2/ovmf/OVMF_${kind}.fd"; do
+    [ -f "$c" ] && { printf '%s' "$c"; return 0; }
+  done
+  printf '/usr/share/OVMF/OVMF_%s_4M.fd' "$kind"
+}
+
+# qemu_uefi IMAGE [extra qemu args...] — OVMF pflash pair, writable VARS copy
+qemu_uefi() {
+  local image="$1"; shift
+  local code vars_src vars="target/debug/ovmf_vars.fd"
+  code="$(ovmf_file CODE)"; vars_src="$(ovmf_file VARS)"
+  if [ "$PIKA_DRY_RUN" != "1" ]; then
+    [ -f "$code" ] || die "OVMF firmware not found at $code — install the ovmf package (pika packages install)"
+    [ -f "$image" ] || die "UEFI image not found at $image — run: pika kernel build"
+    [ -f "$vars" ] || run cp "$vars_src" "$vars"
+  else
+    [ -f "$vars" ] || printf '[dry-run] cp %s %s\n' "$vars_src" "$vars"
+  fi
+  run qemu-system-x86_64 -machine q35 \
+    -drive "if=pflash,format=raw,unit=0,readonly=on,file=$code" \
+    -drive "if=pflash,format=raw,unit=1,file=$vars" \
+    -drive "format=raw,file=$image" \
+    -serial stdio -display none -m 512M -no-reboot -no-shutdown "$@"
 }
 
 cmd_kernel() {
@@ -59,30 +98,33 @@ cmd_kernel() {
   local target="x86_64-unknown-none"
   case "$sub" in
     build)
-      run cargo build --target "$target" "$@"
+      # workspace root build: kernel (artifact dep) + UEFI/BIOS disk images
+      run cargo build "$@"
       ;;
-    run)
-      log "building then booting in QEMU (serial on stdio, Ctrl-A X to quit)"
-      run cargo build --target "$target"
-      local elf="target/$target/debug/$(basename "$PWD")"
-      [ "$PIKA_DRY_RUN" = "1" ] || [ -f "$elf" ] || die "kernel ELF not found at $elf — set the binary name or build first"
-      run qemu-system-x86_64 -kernel "$elf" -serial stdio -display none \
-        -m 512M -no-reboot -no-shutdown
+    run|run-uefi)
+      log "building disk images, then booting UEFI in QEMU (serial stdio, Ctrl-A X quits)"
+      run cargo build
+      qemu_uefi target/debug/uefi.img "$@"
       ;;
-    run-uefi)
-      log "UEFI boot via OVMF (needs a bootable ESP image — see kernel README)"
-      run qemu-system-x86_64 -bios /usr/share/OVMF/OVMF_CODE.fd -m 512M \
-        -serial stdio -no-reboot "$@"
+    run-bios)
+      log "building disk images, then booting BIOS image in QEMU (serial stdio, Ctrl-A X quits)"
+      run cargo build
+      if [ "$PIKA_DRY_RUN" != "1" ] && [ ! -f target/debug/bios.img ]; then
+        die "BIOS image not found at target/debug/bios.img — run: pika kernel build"
+      fi
+      run qemu-system-x86_64 -drive format=raw,file=target/debug/bios.img \
+        -serial stdio -display none -m 512M -no-reboot -no-shutdown "$@"
       ;;
     debug)
-      log "QEMU with GDB stub on :1234 (paused). In another terminal:"
-      log "  gdb -ex 'target remote :1234' target/$target/debug/<kernel>"
-      run qemu-system-x86_64 -kernel "target/$target/debug/$(basename "$PWD")" \
-        -serial stdio -display none -m 512M -s -S
+      log "QEMU UEFI with GDB stub on :1234 (paused). In another terminal:"
+      log "  gdb -ex 'target remote :1234' target/$target/debug/$(kernel_bin_name)"
+      run cargo build
+      qemu_uefi target/debug/uefi.img -s -S "$@"
       ;;
     test)
+      # host-side builder tests only; the kernel crate is no_std/no_main
       run cargo test "$@"
       ;;
-    *) die "usage: pika kernel build|run|run-uefi|debug|test" ;;
+    *) die "usage: pika kernel build|run|run-uefi|run-bios|debug|test" ;;
   esac
 }
