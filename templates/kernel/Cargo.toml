@@ -1,0 +1,12 @@
+[package]
+name = "__KERNEL_NAME__"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bootloader = "0.11"
+
+[profile.dev]
+panic = "abort"
+[profile.release]
+panic = "abort"

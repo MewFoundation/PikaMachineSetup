@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# pika — PikaMachineSetup CLI. Configures a PikaOS machine (Debian unstable,
+# rolling) for Rust kernel development. Idempotent, dry-run everywhere,
+# backups before edits, never destructive without confirmation.
+set -euo pipefail
+
+PIKA_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export PIKA_ROOT
+# shellcheck source=lib/common.sh
+. "$PIKA_ROOT/lib/common.sh"
+# shellcheck source=lib/packages.sh
+. "$PIKA_ROOT/lib/packages.sh"
+# shellcheck source=lib/dotfiles.sh
+. "$PIKA_ROOT/lib/dotfiles.sh"
+# shellcheck source=lib/tuning.sh
+. "$PIKA_ROOT/lib/tuning.sh"
+# shellcheck source=lib/patch.sh
+. "$PIKA_ROOT/lib/patch.sh"
+# shellcheck source=lib/kernel.sh
+. "$PIKA_ROOT/lib/kernel.sh"
+# shellcheck source=lib/doctor.sh
+. "$PIKA_ROOT/lib/doctor.sh"
+
+usage() {
+  cat <<EOF
+pika $PIKA_VERSION — PikaOS machine setup for Rust kernel development
+
+Usage: pika [--dry-run] [--yes] <command> [args]
+
+Setup:
+  init                 create config + watch file
+  doctor               check OS, tools, rust targets, missing packages
+  status               profile, managed files, backups, rolling status
+  apply                full setup: packages, rust, dotfiles, tuning, pinning
+  update               snapshot + apt update + list upgradable (upgrade is explicit)
+  rollback [--list]    restore latest backup of each managed system file
+  profile [NAME]       show or set profile (minimal|kernel-dev|full)
+
+Pieces:
+  packages list|missing|install|hold
+  rust status|install|update
+  dotfiles list|diff|apply
+  tuning show|apply
+  rolling status|pin|snapshot|upgrade
+
+Patch workflow:
+  patch init|list|import|push|pop|check|create|send-prep
+  monitor init|check|list     upstream git/RSS watch + notifications
+
+Kernel workspace:
+  new-kernel DIR [NAME]        scaffold a Rust no_std kernel project
+  kernel build|run|run-uefi|debug|test
+
+Global flags (anywhere): --dry-run (print, change nothing), --yes (skip prompts)
+Config: \$PIKA_CONFIG (default ~/.config/pika/pika.conf)
+EOF
+}
+
+# extract global flags wherever they appear
+ARGS=()
+for a in "$@"; do
+  case "$a" in
+    --dry-run) PIKA_DRY_RUN=1 ;;
+    --yes|-y)  PIKA_YES=1 ;;
+    *) ARGS+=("$a") ;;
+  esac
+done
+export PIKA_DRY_RUN PIKA_YES
+set -- "${ARGS[@]:-}"
+[ $# -ge 1 ] && [ -n "${1:-}" ] || { usage; exit 0; }
+
+config_load
+cmd="$1"; shift || true
+case "$cmd" in
+  init) cmd_init ;;
+  doctor) cmd_doctor ;;
+  status) cmd_status ;;
+  apply) cmd_apply ;;
+  update) cmd_rolling upgrade ;;
+  rollback) cmd_rollback "$@" ;;
+  profile)
+    if [ $# -eq 0 ]; then log "profile: $(cfg PROFILE) (minimal|kernel-dev|full)"
+    else
+      profile_sets "$1" >/dev/null
+      mkdir -p "$(dirname "$PIKA_CONFIG")"
+      if [ -f "$PIKA_CONFIG" ] && grep -q '^PROFILE=' "$PIKA_CONFIG"; then
+        backup_file "$PIKA_CONFIG"
+        run_sh "sed -i 's/^PROFILE=.*/PROFILE=$1/' '$PIKA_CONFIG'"
+      else
+        run_sh "printf 'PROFILE=$1\n' >> '$PIKA_CONFIG'"
+      fi
+      log "profile set to $1 (takes effect next run; pika apply to converge)"
+    fi
+    ;;
+  packages) cmd_packages "$@" ;;
+  rust) cmd_rust "$@" ;;
+  dotfiles) cmd_dotfiles "$@" ;;
+  tuning) cmd_tuning "$@" ;;
+  rolling) cmd_rolling "$@" ;;
+  patch) cmd_patch "$@" ;;
+  monitor) cmd_monitor "$@" ;;
+  new-kernel) cmd_new_kernel "$@" ;;
+  kernel) cmd_kernel "$@" ;;
+  version|--version) echo "pika $PIKA_VERSION" ;;
+  help|-h|--help) usage ;;
+  *) warn "unknown command: $cmd"; usage; exit 1 ;;
+esac

@@ -1,0 +1,6 @@
+# PikaOS tracks Debian unstable. Keep unstable primary; experimental is
+# opt-in only (apt install -t experimental ...) so a stray dependency can
+# never silently pull half of experimental onto a rolling machine.
+Package: *
+Pin: release a=experimental
+Pin-Priority: 1

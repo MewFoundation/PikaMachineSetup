@@ -1,0 +1,17 @@
+[user]
+	name = {{GIT_NAME}}
+	email = {{GIT_EMAIL}}
+[core]
+	editor = {{EDITOR}}
+	pager = delta
+[init]
+	defaultBranch = main
+[pull]
+	rebase = true
+[push]
+	autoSetupRemote = true
+[sendemail]
+	confirm = always
+[alias]
+	st = status -sb
+	lg = log --oneline --graph --decorate -20

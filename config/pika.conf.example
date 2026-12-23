@@ -1,0 +1,19 @@
+# pika configuration — KEY=value, unknown keys are an error.
+PROFILE=kernel-dev
+GIT_NAME=
+GIT_EMAIL=
+EDITOR=nvim
+SHELL_PREF=zsh
+CONTAINER_RUNTIME=podman
+# Space-separated packages to apt-mark hold (protect from rolling upgrades):
+HOLD_PACKAGES=
+KERNEL_DIR=~/kernel
+BUILD_TMPFS_SIZE=8G
+ZRAM_ENABLE=1
+# auto|timeshift|snapper|none
+SNAPSHOT_TOOL=auto
+# Notifications (optional; secrets via environment only, never here):
+NOTIFY_WEBHOOK=
+ECS_URL=
+ECS_FROM=
+ECS_TO=

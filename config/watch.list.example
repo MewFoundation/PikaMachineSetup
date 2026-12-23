@@ -1,0 +1,6 @@
+# name|type|url   type = git (HEAD watch) or rss (latest title watch)
+linux|git|https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
+rust|git|https://github.com/rust-lang/rust.git
+qemu|git|https://gitlab.com/qemu-project/qemu.git
+grub|git|https://git.savannah.gnu.org/git/grub.git
+pikaos|rss|https://pika-os.com/feed.xml

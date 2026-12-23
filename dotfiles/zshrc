@@ -1,0 +1,12 @@
+# Managed by pika (PikaMachineSetup) — edits will be backed up, not merged.
+export EDITOR="{{EDITOR}}"
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+alias ll='eza -la --git'
+alias cat='bat --paging=never'
+alias k='cd {{KERNEL_DIR}}'
+alias qemu-kernel='qemu-system-x86_64 -serial stdio -display none -m 512M'
+command -v starship >/dev/null && eval "$(starship init zsh)"
+command -v zoxide >/dev/null && eval "$(zoxide init zsh)"
+command -v direnv >/dev/null && eval "$(direnv hook zsh)"
+HISTFILE="$HOME/.zsh_history"; HISTSIZE=100000; SAVEHIST=100000
+setopt HIST_IGNORE_DUPS SHARE_HISTORY
