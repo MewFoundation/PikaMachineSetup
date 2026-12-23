@@ -92,7 +92,7 @@ install_system_file() {
 # Format: KEY=value lines, # comments. Unknown keys are an error.
 PIKA_KNOWN_KEYS="PROFILE GIT_NAME GIT_EMAIL EDITOR SHELL_PREF CONTAINER_RUNTIME \
 HOLD_PACKAGES WATCH_FILE NOTIFY_WEBHOOK ECS_URL ECS_FROM ECS_TO KERNEL_DIR \
-BUILD_TMPFS_SIZE ZRAM_ENABLE SNAPSHOT_TOOL"
+BUILD_TMPFS_SIZE ZRAM_ENABLE SNAPSHOT_TOOL KERNEL_TREE_ROOT"
 declare -A PIKA_CFG=()
 
 config_load() {
@@ -100,7 +100,8 @@ config_load() {
   PIKA_CFG=(
     [PROFILE]="kernel-dev" [EDITOR]="nvim" [SHELL_PREF]="zsh"
     [CONTAINER_RUNTIME]="podman" [HOLD_PACKAGES]="" [NOTIFY_WEBHOOK]=""
-    [KERNEL_DIR]="$HOME/kernel" [BUILD_TMPFS_SIZE]="8G" [ZRAM_ENABLE]="1"
+    [KERNEL_TREE_ROOT]="/src/oblique/kernel/v"
+    [KERNEL_DIR]="/src/oblique/kernel/v/kernel" [BUILD_TMPFS_SIZE]="8G" [ZRAM_ENABLE]="1"
     [SNAPSHOT_TOOL]="auto" [GIT_NAME]="" [GIT_EMAIL]=""
     [WATCH_FILE]="$PIKA_STATE/watch.list" [ECS_URL]="" [ECS_FROM]="" [ECS_TO]=""
   )

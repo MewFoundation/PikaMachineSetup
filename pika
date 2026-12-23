@@ -17,6 +17,8 @@ export PIKA_ROOT
 # shellcheck source=lib/patch.sh
 . "$PIKA_ROOT/lib/patch.sh"
 # shellcheck source=lib/kernel.sh
+. "$PIKA_ROOT/lib/tree.sh"
+# shellcheck source=lib/kernel.sh
 . "$PIKA_ROOT/lib/kernel.sh"
 # shellcheck source=lib/doctor.sh
 . "$PIKA_ROOT/lib/doctor.sh"
@@ -28,7 +30,8 @@ pika $PIKA_VERSION — PikaOS machine setup for Rust kernel development
 Usage: pika [--dry-run] [--yes] <command> [args]
 
 Setup:
-  init                 create config + watch file
+  init                 create config + watch file + kernel tree (/src/oblique/kernel/v)
+  tree init|status     create/check the kernel source tree
   doctor               check OS, tools, rust targets, missing packages
   status               profile, managed files, backups, rolling status
   apply                full setup: packages, rust, dotfiles, tuning, pinning
@@ -48,7 +51,7 @@ Patch workflow:
   monitor init|check|list     upstream git/RSS watch + notifications
 
 Kernel workspace:
-  new-kernel DIR [NAME]        scaffold a Rust no_std kernel project
+  new-kernel [DIR] [NAME]      scaffold Rust no_std kernel (default: <tree>/kernel)
   kernel build|run|run-uefi|debug|test
 
 Global flags (anywhere): --dry-run (print, change nothing), --yes (skip prompts)
@@ -73,6 +76,7 @@ config_load
 cmd="$1"; shift || true
 case "$cmd" in
   init) cmd_init ;;
+  tree) cmd_tree "$@" ;;
   doctor) cmd_doctor ;;
   status) cmd_status ;;
   apply) cmd_apply ;;

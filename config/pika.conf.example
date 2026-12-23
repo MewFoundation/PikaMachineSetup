@@ -7,7 +7,9 @@ SHELL_PREF=zsh
 CONTAINER_RUNTIME=podman
 # Space-separated packages to apt-mark hold (protect from rolling upgrades):
 HOLD_PACKAGES=
-KERNEL_DIR=~/kernel
+# Kernel source tree root, created by pika init/apply (sudo only to create /src):
+KERNEL_TREE_ROOT=/src/oblique/kernel/v
+KERNEL_DIR=/src/oblique/kernel/v/kernel
 BUILD_TMPFS_SIZE=8G
 ZRAM_ENABLE=1
 # auto|timeshift|snapper|none

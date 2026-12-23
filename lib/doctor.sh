@@ -44,6 +44,7 @@ cmd_doctor() {
     done
   fi
   log "disk (home):"; df -h "$HOME" | tail -1 | sed 's/^/  /'
+  cmd_tree_status
   local missing; missing="$(profile_packages "$(cfg PROFILE)" | packages_missing | wc -l)"
   log "profile packages missing: $missing (pika packages missing)"
 }
@@ -53,19 +54,27 @@ cmd_status() {
   log "managed files: $(wc -l < "$PIKA_STATE/managed-files.txt" 2>/dev/null || echo 0)"
   log "backups: $(ls "$PIKA_STATE/backups" 2>/dev/null | grep -vc manifest || echo 0)"
   log "watch file: $(cfg WATCH_FILE)"
+  cmd_tree_status
   cmd_rolling status
 }
 
 cmd_init() {
-  state_init
-  mkdir -p "$(dirname "$PIKA_CONFIG")"
-  if [ -f "$PIKA_CONFIG" ]; then
-    log "config exists: $PIKA_CONFIG"
+  if [ "$PIKA_DRY_RUN" = "1" ]; then
+    printf '[dry-run] create config %s (if missing) + watch file\n' "$PIKA_CONFIG"
   else
-    cp "$PIKA_ROOT/config/pika.conf.example" "$PIKA_CONFIG"
-    log "created $PIKA_CONFIG — edit GIT_NAME/GIT_EMAIL/PROFILE, then: pika apply --dry-run"
+    state_init
+    mkdir -p "$(dirname "$PIKA_CONFIG")"
+    if [ -f "$PIKA_CONFIG" ]; then
+      log "config exists: $PIKA_CONFIG"
+    else
+      cp "$PIKA_ROOT/config/pika.conf.example" "$PIKA_CONFIG"
+      log "created $PIKA_CONFIG — edit GIT_NAME/GIT_EMAIL/PROFILE, then: pika apply --dry-run"
+      # pick up KERNEL_TREE_ROOT etc. from the config just created
+      config_load
+    fi
+    cmd_monitor init
   fi
-  cmd_monitor init
+  cmd_tree_init
 }
 
 # apply: the whole setup, in safe order. Dry-run first run is the default
@@ -73,6 +82,7 @@ cmd_init() {
 cmd_apply() {
   log "applying profile '$(cfg PROFILE)' (dry-run=$PIKA_DRY_RUN)"
   is_debian_family || warn "not Debian-family: apt steps will fail on this machine"
+  cmd_tree_init
   cmd_packages install
   cmd_rust install
   cmd_dotfiles apply
@@ -82,12 +92,21 @@ cmd_apply() {
   log "apply complete. Verify with: pika doctor"
 }
 
-cmd_rollback() { # restore latest backup per file, or list with --list
+cmd_rollback() { # restore latest backup per file + remove created tree files
   local manifest="$PIKA_STATE/backups/manifest.tsv"
-  [ -f "$manifest" ] || die "no backups recorded yet"
-  if [ "${1:-}" = "--list" ]; then cat "$manifest"; return 0; fi
-  log "backups (oldest first):"; cat "$manifest"
-  confirm "Restore the most recent backup of each file?" || die "aborted"
+  local tree_manifest_file; tree_manifest_file="$(tree_manifest)"
+  if [ ! -f "$manifest" ] && [ ! -f "$tree_manifest_file" ]; then
+    die "no backups or kernel-tree manifest recorded yet"
+  fi
+  if [ "${1:-}" = "--list" ]; then
+    [ -f "$manifest" ] && cat "$manifest"
+    [ -f "$tree_manifest_file" ] && { log "kernel tree manifest:"; cat "$tree_manifest_file"; }
+    return 0
+  fi
+  [ -f "$manifest" ] && { log "backups (oldest first):"; cat "$manifest"; }
+  confirm "Restore backups and remove kernel-tree files pika created (unchanged ones only)?" || die "aborted"
+  tree_rollback
+  [ -f "$manifest" ] || return 0
   # last line per original path wins
   awk -F'\t' '{last[$2]=$3} END {for (k in last) print k "\t" last[k]}' "$manifest" \
     | while IFS="$(printf '\t')" read -r orig bak; do

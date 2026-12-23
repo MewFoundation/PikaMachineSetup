@@ -38,8 +38,16 @@ pika doctor             # verify
   GRUB, PikaOS) with change notifications (desktop/webhook/ECS); quilt-style
   patch queue (`patch init|import|push|pop|list|check`), `format-patch`
   series with cover letter + sign-off, send-email preparation (dry-run default).
-- **Kernel workspace**: `pika new-kernel DIR` scaffolds a Rust `no_std`
-  kernel (bootloader crate, QEMU run/debug, clippy/fmt, milestones);
+- **Kernel source tree**: `pika init` / `pika apply` create
+  `/src/oblique/kernel/v/` (configurable via `KERNEL_TREE_ROOT`) — versioned
+  workspace with `kernel/ boot/ arch/ drivers/ userspace/ tools/ scripts/
+  docs/ patches/ tests/ build/ out/`, a layout README, and per-dir notes.
+  sudo is used only to create `/src` when needed, then the tree is chowned
+  to you. Idempotent, never overwrites; rollback removes only files pika
+  created (unchanged ones). `pika tree status` checks it.
+- **Kernel workspace**: `pika new-kernel` scaffolds a Rust `no_std`
+  kernel into `<tree>/kernel` by default (or `pika new-kernel DIR [NAME]`
+  elsewhere; bootloader crate, QEMU run/debug, clippy/fmt, milestones);
   `pika kernel build|run|run-uefi|debug|test` wraps cargo + QEMU.
 
 ## Safety model
